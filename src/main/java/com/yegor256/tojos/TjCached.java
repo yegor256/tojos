@@ -58,10 +58,13 @@ public final class TjCached implements Tojos {
     @Override
     public Tojo add(final String name) {
         this.fill();
-        final Tojo added = this.origin.add(name);
-        final Tojo tojo = new ToCached(added, new HashMap<>(added.toMap()));
-        this.cache.put(name, tojo);
-        return tojo;
+        return this.cache.computeIfAbsent(
+            name,
+            id -> {
+                final Tojo added = this.origin.add(id);
+                return new ToCached(added, new HashMap<>(added.toMap()));
+            }
+        );
     }
 
     @Override

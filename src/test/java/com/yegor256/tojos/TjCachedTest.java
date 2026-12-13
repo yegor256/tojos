@@ -58,6 +58,19 @@ final class TjCachedTest {
     }
 
     @Test
+    void reflectsUpdatesAfterAddingSameIdTwice() {
+        final Tojos cached = new TjCached(new TjDefault(new MnMemory()));
+        final Tojo first = cached.add("alice").set("age", "20");
+        cached.add("alice");
+        first.set("age", "21");
+        MatcherAssert.assertThat(
+            "must return the value written through the original handle",
+            cached.select(row -> true).get(0).get("age"),
+            Matchers.equalTo("21")
+        );
+    }
+
+    @Test
     void selectsFromCached(@Mktmp final Path temp) {
         final Tojos tojos = new TjDefault(new MnCsv(temp.resolve("my-tojos-2.csv")));
         final String[] keys = {"k11", "k21"};
