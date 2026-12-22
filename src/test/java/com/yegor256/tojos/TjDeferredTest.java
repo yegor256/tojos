@@ -7,10 +7,15 @@ package com.yegor256.tojos;
 import com.yegor256.Mktmp;
 import com.yegor256.MktmpResolver;
 import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
+import java.util.Collection;
+import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -185,5 +190,82 @@ final class TjDeferredTest {
             path.toFile().exists(),
             Matchers.is(false)
         );
+    }
+
+    @Test
+    void keepsStoredRowsWhenFirstReadFails() throws IOException {
+        final Mono stored = new MnMemory();
+        new TjDefault(stored).add("alice");
+        final Tojos tojos = new TjDeferred(
+            new Mono() {
+                @Override
+                public Collection<Map<String, String>> read() {
+                    throw new UncheckedIOException(new IOException("read failed"));
+                }
+
+                @Override
+                public void write(final Collection<Map<String, String>> rows) {
+                    stored.write(rows);
+                }
+
+                @Override
+                public void close() {
+                    // nothing to close here
+                }
+            }
+        );
+        Assertions.assertThrows(
+            UncheckedIOException.class,
+            () -> tojos.select(row -> true),
+            "must report the failed read"
+        );
+        tojos.close();
+        MatcherAssert.assertThat(
+            "must not erase the stored rows after a failed read",
+            stored.read().stream().map(row -> row.get(Tojos.ID_KEY))
+                .collect(Collectors.toList()),
+            Matchers.contains("alice")
+        );
+    }
+
+    @Test
+    void retriesReadAfterItFailed() throws IOException {
+        final Mono stored = new MnMemory();
+        new TjDefault(stored).add("bob");
+        final AtomicBoolean broken = new AtomicBoolean(true);
+        final Tojos tojos = new TjDeferred(
+            new Mono() {
+                @Override
+                public Collection<Map<String, String>> read() {
+                    if (broken.getAndSet(false)) {
+                        throw new UncheckedIOException(new IOException("read failed"));
+                    }
+                    return stored.read();
+                }
+
+                @Override
+                public void write(final Collection<Map<String, String>> rows) {
+                    stored.write(rows);
+                }
+
+                @Override
+                public void close() {
+                    // nothing to close here
+                }
+            }
+        );
+        Assertions.assertThrows(
+            UncheckedIOException.class,
+            () -> tojos.select(row -> true),
+            "must report the first failed read"
+        );
+        MatcherAssert.assertThat(
+            "must read the mono again after the first read failed",
+            tojos.select(row -> true).stream()
+                .map(row -> row.get(Tojos.ID_KEY))
+                .collect(Collectors.toList()),
+            Matchers.contains("bob")
+        );
+        tojos.close();
     }
 }

@@ -98,10 +98,13 @@ public final class TjDeferred implements Tojos {
     }
 
     private Map<String, Map<String, String>> load() {
-        if (this.first.compareAndSet(true, false)) {
+        if (this.first.get()) {
+            final Map<String, Map<String, String>> loaded = new LinkedHashMap<>(0);
             for (final Map<String, String> row : this.mono.read()) {
-                this.rows.put(row.get(Tojos.ID_KEY), row);
+                loaded.put(row.get(Tojos.ID_KEY), row);
             }
+            this.rows.putAll(loaded);
+            this.first.set(false);
         }
         return this.rows;
     }
