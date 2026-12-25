@@ -50,8 +50,9 @@ public final class MnSticky implements Mono {
 
     @Override
     public Collection<Map<String, String>> read() {
-        if (this.first.compareAndSet(true, false)) {
+        if (this.first.get()) {
             this.mem.write(this.origin.read());
+            this.first.set(false);
         }
         return this.mem.read();
     }

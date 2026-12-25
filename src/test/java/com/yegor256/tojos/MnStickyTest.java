@@ -6,6 +6,8 @@ package com.yegor256.tojos;
 
 import com.yegor256.Mktmp;
 import com.yegor256.MktmpResolver;
+import java.io.IOException;
+import java.io.UncheckedIOException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -13,6 +15,7 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.cactoos.Scalar;
@@ -20,6 +23,7 @@ import org.cactoos.experimental.Threads;
 import org.cactoos.number.SumOf;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
+import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -58,6 +62,41 @@ final class MnStickyTest {
     }
 
     @Test
+    void retriesReadAfterItFailed() {
+        final Mono stored = new MnMemory();
+        new TjDefault(stored).add("alice");
+        final Mono sticky = new MnSticky(new MnStickyTest.MnBrokenOnce(stored));
+        Assertions.assertThrows(
+            UncheckedIOException.class,
+            sticky::read,
+            "must report the first failed read"
+        );
+        MatcherAssert.assertThat(
+            "must read the origin again after the first read failed",
+            MnStickyTest.ids(sticky),
+            Matchers.contains("alice")
+        );
+    }
+
+    @Test
+    void keepsStoredRowsWhenFirstReadFails() {
+        final Mono stored = new MnMemory();
+        new TjDefault(stored).add("bob");
+        final Mono sticky = new MnSticky(new MnStickyTest.MnBrokenOnce(stored));
+        Assertions.assertThrows(
+            UncheckedIOException.class,
+            sticky::read,
+            "must report the failed read"
+        );
+        new TjDefault(sticky).add("carol");
+        MatcherAssert.assertThat(
+            "must not erase the stored rows when a row is added after a failed read",
+            MnStickyTest.ids(stored),
+            Matchers.contains("bob", "carol")
+        );
+    }
+
+    @Test
     void readsAndWritesConcurrentlyWithHighFrequency(@Mktmp final Path temp) {
         final int processors = Runtime.getRuntime().availableProcessors();
         MatcherAssert.assertThat(
@@ -75,6 +114,12 @@ final class MnStickyTest {
             ),
             Matchers.equalTo(processors)
         );
+    }
+
+    private static List<String> ids(final Mono mono) {
+        return mono.read().stream()
+            .map(row -> row.get(Tojos.ID_KEY))
+            .collect(Collectors.toList());
     }
 
     private static List<Scalar<Integer>> tasks(final Tojos tojos, final int count) {
@@ -97,5 +142,51 @@ final class MnStickyTest {
             tojo.get(key);
             return 1;
         };
+    }
+
+    /**
+     * Mono that fails on the first read and works after that.
+     *
+     * @since 0.20.2
+     */
+    private static final class MnBrokenOnce implements Mono {
+
+        /**
+         * Original Mono.
+         */
+        private final Mono origin;
+
+        /**
+         * Must the next read fail?
+         */
+        private final AtomicBoolean broken;
+
+        /**
+         * Ctor.
+         *
+         * @param mono The original one
+         */
+        MnBrokenOnce(final Mono mono) {
+            this.origin = mono;
+            this.broken = new AtomicBoolean(true);
+        }
+
+        @Override
+        public Collection<Map<String, String>> read() {
+            if (this.broken.getAndSet(false)) {
+                throw new UncheckedIOException(new IOException("read failed"));
+            }
+            return this.origin.read();
+        }
+
+        @Override
+        public void write(final Collection<Map<String, String>> rows) {
+            this.origin.write(rows);
+        }
+
+        @Override
+        public void close() throws IOException {
+            this.origin.close();
+        }
     }
 }
