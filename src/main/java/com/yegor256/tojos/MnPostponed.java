@@ -7,6 +7,7 @@ package com.yegor256.tojos;
 import java.util.Collection;
 import java.util.Map;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -38,9 +39,10 @@ public final class MnPostponed implements Mono {
     private final AtomicBoolean first;
 
     /**
-     * The cache is dirty and need to be flashed to the read mono?
+     * Pending writes. A reentrant write changes the count so a flush
+     * cannot mark newer rows as saved.
      */
-    private final AtomicBoolean dirty;
+    private final AtomicLong dirty;
 
     /**
      * Lock for synchronization.
@@ -48,7 +50,8 @@ public final class MnPostponed implements Mono {
     private final ReentrantLock lock;
 
     /**
-     * Flushing thread.
+     * Flushing thread. Closing interrupts it before waiting for the lock
+     * and again afterwards in case the origin consumed the interrupt.
      */
     private final Thread flush;
 
@@ -71,7 +74,7 @@ public final class MnPostponed implements Mono {
         this.origin = mono;
         this.mem = new MnMemory();
         this.first = new AtomicBoolean(true);
-        this.dirty = new AtomicBoolean(false);
+        this.dirty = new AtomicLong();
         this.lock = new ReentrantLock();
         // @checkstyle ConstructorsCodeFreeCheck (1 line)
         this.flush = MnPostponed.start(mono, this.mem, msec, this.dirty, this.lock);
@@ -97,7 +100,7 @@ public final class MnPostponed implements Mono {
         try {
             this.mem.write(rows);
             this.first.set(false);
-            this.dirty.set(true);
+            this.dirty.incrementAndGet();
         } finally {
             this.lock.unlock();
         }
@@ -105,31 +108,38 @@ public final class MnPostponed implements Mono {
 
     @Override
     public void close() {
+        this.flush.interrupt();
+        this.lock.lock();
         try {
-            if (this.dirty.compareAndSet(true, false)) {
-                this.origin.write(this.mem.read());
-            }
-        } finally {
             this.flush.interrupt();
+            MnPostponed.save(this.origin, this.mem, this.dirty);
+        } finally {
+            this.lock.unlock();
+        }
+    }
+
+    private static void save(final Mono main, final Mono cache, final AtomicLong flag) {
+        final long writes = flag.get();
+        if (writes != 0L) {
+            main.write(cache.read());
+            flag.compareAndSet(writes, 0L);
         }
     }
 
     private static Thread start(final Mono main, final Mono cache,
-        final long msec, final AtomicBoolean flag, final ReentrantLock lck) {
+        final long msec, final AtomicLong flag, final ReentrantLock lck) {
         final Thread thread = new Thread(
             () -> {
                 while (true) {
                     try {
                         Thread.sleep(msec);
+                        lck.lockInterruptibly();
                     } catch (final InterruptedException ex) {
                         Thread.currentThread().interrupt();
                         break;
                     }
-                    lck.lock();
                     try {
-                        if (flag.compareAndSet(true, false)) {
-                            main.write(cache.read());
-                        }
+                        MnPostponed.save(main, cache, flag);
                     } finally {
                         lck.unlock();
                     }
