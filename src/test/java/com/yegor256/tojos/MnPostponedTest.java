@@ -14,6 +14,7 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
@@ -96,6 +97,44 @@ final class MnPostponedTest {
                 Matchers.hasItem(fresh),
                 Matchers.not(Matchers.hasItem(stale))
             )
+        );
+    }
+
+    @Test
+    void retriesFailedFlushOnClose() throws Exception {
+        final MnMemory stored = new MnMemory();
+        final AtomicBoolean first = new AtomicBoolean(true);
+        final CompletableFuture<Throwable> failed = new CompletableFuture<>();
+        final Thread.UncaughtExceptionHandler handler = (thread, error) -> failed.complete(error);
+        final Mono origin = new Mono() {
+            @Override
+            public Collection<Map<String, String>> read() {
+                return stored.read();
+            }
+
+            @Override
+            public void write(final Collection<Map<String, String>> rows) {
+                if (first.getAndSet(false)) {
+                    Thread.currentThread().setUncaughtExceptionHandler(handler);
+                    throw new IllegalStateException("disk is full");
+                }
+                stored.write(rows);
+            }
+
+            @Override
+            public void close() {
+                stored.close();
+            }
+        };
+        final Map<String, String> row = MnPostponedTest.row("alice");
+        try (Mono postponed = new MnPostponed(origin, 1L)) {
+            postponed.write(Collections.singletonList(row));
+            failed.get(5L, TimeUnit.SECONDS);
+        }
+        MatcherAssert.assertThat(
+            "close must save the pending row after a failed flush",
+            stored.read(),
+            Matchers.contains(row)
         );
     }
 
