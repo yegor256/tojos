@@ -23,7 +23,6 @@ import org.cactoos.experimental.Threads;
 import org.cactoos.number.SumOf;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
-import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 
@@ -65,15 +64,9 @@ final class MnStickyTest {
     void retriesReadAfterItFailed() {
         final Mono stored = new MnMemory();
         new TjDefault(stored).add("alice");
-        final Mono sticky = new MnSticky(new MnStickyTest.MnBrokenOnce(stored));
-        Assertions.assertThrows(
-            UncheckedIOException.class,
-            sticky::read,
-            "must report the first failed read"
-        );
         MatcherAssert.assertThat(
             "must read the origin again after the first read failed",
-            MnStickyTest.ids(sticky),
+            MnStickyTest.ids(MnStickyTest.failed(stored)),
             Matchers.contains("alice")
         );
     }
@@ -82,13 +75,7 @@ final class MnStickyTest {
     void keepsStoredRowsWhenFirstReadFails() {
         final Mono stored = new MnMemory();
         new TjDefault(stored).add("bob");
-        final Mono sticky = new MnSticky(new MnStickyTest.MnBrokenOnce(stored));
-        Assertions.assertThrows(
-            UncheckedIOException.class,
-            sticky::read,
-            "must report the failed read"
-        );
-        new TjDefault(sticky).add("carol");
+        new TjDefault(MnStickyTest.failed(stored)).add("carol");
         MatcherAssert.assertThat(
             "must not erase the stored rows when a row is added after a failed read",
             MnStickyTest.ids(stored),
@@ -114,6 +101,16 @@ final class MnStickyTest {
             ),
             Matchers.equalTo(processors)
         );
+    }
+
+    private static Mono failed(final Mono origin) {
+        final Mono sticky = new MnSticky(new MnStickyTest.MnBrokenOnce(origin));
+        try {
+            sticky.read();
+        } catch (final UncheckedIOException ex) {
+            return sticky;
+        }
+        throw new IllegalStateException("The first read was expected to fail");
     }
 
     private static List<String> ids(final Mono mono) {
