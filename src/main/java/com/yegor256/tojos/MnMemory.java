@@ -6,8 +6,9 @@ package com.yegor256.tojos;
 
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * In memory {@link Mono}.
@@ -21,26 +22,23 @@ public final class MnMemory implements Mono {
     /**
      * The list of rows.
      */
-    private final Collection<Map<String, String>> mem;
+    private final AtomicReference<List<Map<String, String>>> mem;
 
     /**
      * Ctor.
      */
     public MnMemory() {
-        this.mem = new CopyOnWriteArrayList<>();
+        this.mem = new AtomicReference<>(new ArrayList<>(0));
     }
 
     @Override
     public Collection<Map<String, String>> read() {
-        final Collection<Map<String, String>> list = new ArrayList<>(this.mem.size());
-        list.addAll(this.mem);
-        return list;
+        return new ArrayList<>(this.mem.get());
     }
 
     @Override
     public void write(final Collection<Map<String, String>> rows) {
-        this.mem.clear();
-        this.mem.addAll(rows);
+        this.mem.set(new ArrayList<>(rows));
     }
 
     @Override
