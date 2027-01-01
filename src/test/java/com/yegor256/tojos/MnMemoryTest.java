@@ -4,12 +4,15 @@
  */
 package com.yegor256.tojos;
 
+import com.yegor256.Together;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Map;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
+import org.junit.jupiter.api.RepeatedTest;
 import org.junit.jupiter.api.Test;
 
 /**
@@ -42,6 +45,42 @@ final class MnMemoryTest {
             "must work fine",
             mono.read().iterator().next().get(key),
             Matchers.equalTo(value)
+        );
+    }
+
+    @RepeatedTest(10)
+    void exposesOnlyCompleteTablesWhileWrittenConcurrently() {
+        final Mono mono = new MnMemory();
+        mono.write(
+            Collections.singletonList(
+                Collections.singletonMap(Tojos.ID_KEY, "old")
+            )
+        );
+        MatcherAssert.assertThat(
+            "must never observe an incomplete table",
+            new Together<>(
+                thread -> {
+                    boolean complete = true;
+                    for (int iter = 0; iter < 2_000; ++iter) {
+                        mono.write(
+                            Collections.singletonList(
+                                Collections.singletonMap(
+                                    Tojos.ID_KEY,
+                                    String.valueOf(thread)
+                                )
+                            )
+                        );
+                        final Collection<Map<String, String>> rows = mono.read();
+                        if (rows.size() != 1
+                            || !rows.iterator().next().containsKey(Tojos.ID_KEY)) {
+                            complete = false;
+                            break;
+                        }
+                    }
+                    return complete;
+                }
+            ),
+            Matchers.everyItem(Matchers.is(true))
         );
     }
 }
