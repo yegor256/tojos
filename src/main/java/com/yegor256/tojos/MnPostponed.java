@@ -39,8 +39,8 @@ public final class MnPostponed implements Mono {
     private final AtomicBoolean first;
 
     /**
-     * Pending writes. A reentrant write changes the count so a flush
-     * cannot mark newer rows as saved.
+     * Pending writes. A flush claims the count before writing to the origin
+     * and adds it back on failure.
      */
     private final AtomicLong dirty;
 
@@ -118,11 +118,17 @@ public final class MnPostponed implements Mono {
         }
     }
 
+    @SuppressWarnings("PMD.AvoidCatchingGenericException")
     private static void save(final Mono main, final Mono cache, final AtomicLong flag) {
-        final long writes = flag.get();
+        final long writes = flag.getAndSet(0L);
         if (writes != 0L) {
-            main.write(cache.read());
-            flag.compareAndSet(writes, 0L);
+            try {
+                main.write(cache.read());
+            // @checkstyle IllegalCatchCheck (1 line)
+            } catch (final Throwable failure) {
+                flag.addAndGet(writes);
+                throw failure;
+            }
         }
     }
 

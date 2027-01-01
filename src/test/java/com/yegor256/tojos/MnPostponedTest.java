@@ -15,6 +15,7 @@ import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.concurrent.atomic.AtomicReference;
 import org.hamcrest.MatcherAssert;
 import org.hamcrest.Matchers;
@@ -97,6 +98,42 @@ final class MnPostponedTest {
                 Matchers.hasItem(fresh),
                 Matchers.not(Matchers.hasItem(stale))
             )
+        );
+    }
+
+    @Test
+    void writesOnceWhenOriginClosesDecorator() {
+        final AtomicInteger writes = new AtomicInteger();
+        final AtomicReference<MnPostponed> postponed = new AtomicReference<>();
+        postponed.set(
+            new MnPostponed(
+                new Mono() {
+                    @Override
+                    public Collection<Map<String, String>> read() {
+                        return new ArrayList<>(0);
+                    }
+
+                    @Override
+                    public void write(final Collection<Map<String, String>> rows) {
+                        if (writes.incrementAndGet() == 1) {
+                            postponed.get().close();
+                        }
+                    }
+
+                    @Override
+                    public void close() {
+                        // nothing to close here
+                    }
+                },
+                Long.MAX_VALUE
+            )
+        );
+        postponed.get().write(Collections.singletonList(MnPostponedTest.row("alice")));
+        postponed.get().close();
+        MatcherAssert.assertThat(
+            "closing during the origin write must save the rows exactly once",
+            writes.get(),
+            Matchers.equalTo(1)
         );
     }
 
